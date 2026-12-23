@@ -100,9 +100,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     } else {
                         $stmt = $pdo->prepare("UPDATE pw_project SET status = 'approved' WHERE id = ?");
                         $stmt->execute([$work_id]);
+                        
+                        // ===== АВТОПУБЛИКАЦИЯ В VK =====
+                        require_once 'vk_publisher.php';
+                        try {
+                            $publisher = new VKPublisher();
+                            if ($publisher->isConfigured()) {
+                                $vk_result = $publisher->publishWork($work);
+                                if ($vk_result['success']) {
+                                    $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)")
+                                        ->execute(['vk_publish_auto', "Работа #{$work_id} опубликована в VK (post #{$vk_result['post_id']})", $_SERVER['REMOTE_ADDR']]);
+                                    $success = "Работа #{$work_id} «{$work['name_game']}» опубликована из карантина + пост в VK создан";
+                                } else {
+                                    error_log("VK publish failed for work #{$work_id}: {$vk_result['error']}");
+                                    $success = "Работа #{$work_id} опубликована из карантина (ошибка VK: {$vk_result['error']})";
+                                }
+                            } else {
+                                $success = "Работа #{$work_id} «{$work['name_game']}» опубликована из карантина (VK не настроен)";
+                            }
+                        } catch (Throwable $e) {
+                            error_log('VK publish error: ' . $e->getMessage());
+                            $success = "Работа #{$work_id} опубликована из карантина (ошибка VK: {$e->getMessage()})";
+                        }
+                        
                         $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
                         $stmt->execute(['admin_publish_quarantine', "Админ #{$user_id} опубликовал работу #{$work_id} из карантина: {$work['name_game']}", $_SERVER['REMOTE_ADDR']]);
-                        $success = "Работа #{$work_id} «{$work['name_game']}» опубликована из карантина";
                     }
                     break;
                 
