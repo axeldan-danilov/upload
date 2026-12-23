@@ -543,6 +543,29 @@ try {
     ]);
     $submission_id = $pdo->lastInsertId();
 
+    // ===== АВТОПУБЛИКАЦИЯ В VK =====
+    require_once 'vk_publisher.php';
+    try {
+        $publisher = new VKPublisher();
+        if ($publisher->isConfigured()) {
+            $stmt_vk = $pdo->prepare("SELECT * FROM pw_project WHERE id = ?");
+            $stmt_vk->execute([$submission_id]);
+            $work_for_vk = $stmt_vk->fetch();
+            if ($work_for_vk) {
+                $vk_result = $publisher->publishWork($work_for_vk);
+                if ($vk_result['success']) {
+                    $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)")
+                        ->execute(['vk_publish_auto', "Работа #{$submission_id} опубликована в VK (post #{$vk_result['post_id']})", $_SERVER['REMOTE_ADDR']]);
+                } else {
+                    error_log("VK auto-publish failed for work #{$submission_id}: {$vk_result['error']}");
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('VK auto-publish error: ' . $e->getMessage());
+        // НЕ блокируем загрузку при ошибке VK
+    }
+
     $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
     $icon_status = $icon_url ? "иконка: " . basename($icon_file['name'] ?? '') : "без иконки";
     $upload_errors_info = !empty($upload_errors) ? ", ошибок загрузки: " . count($upload_errors) : "";
