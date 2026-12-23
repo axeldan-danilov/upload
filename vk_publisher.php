@@ -1,18 +1,19 @@
 <?php
 /**
- * Публикация и удаление постов в группе ВКонтакте
+ * Публикация и редактирование постов в группе ВКонтакте
  * 
- * Методы:
- *   - isConfigured() — проверка настроек
- *   - publishWork($work) — публикация работы на стене группы
- *   - deletePostByWorkId($work_id) — удаление поста при удалении работы
+ * Формат поста:
+ *   - Иконка (прикреплённое фото) — 3 уровня fallback
+ *   - Название, описание, разработчики
+ *   - Ссылка на работу
+ *   - Ссылка на все работы конкурса
+ *   - Статус: ✅ Опубликовано / ❌ Удалено
  * 
- * Зависимости: config.php (константы VK_GROUP_ID, VK_ACCESS_TOKEN),
- *              pdo (таблица vk_publications), fio_helper.php
+ * При удалении работы пост РЕДАКТИРУЕТСЯ (wall.edit):
+ *   добавляется пометка «❌ Удалено» и дата.
  */
 
 if (!defined('VK_GROUP_ID') || !defined('VK_ACCESS_TOKEN')) {
-    // Если константы не определены — пробуем прочитать из .env напрямую
     $env_path = __DIR__ . '/.env';
     if (is_file($env_path)) {
         foreach (file($env_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
@@ -34,23 +35,31 @@ if (!defined('VK_GROUP_ID') || !defined('VK_ACCESS_TOKEN')) {
 
 require_once __DIR__ . '/fio_helper.php';
 
+// URL главной страницы конкурса (для ссылки «Все работы»)
+if (!defined('CONTEST_HOME_URL')) {
+    define('CONTEST_HOME_URL', 'https://pweb.рф');
+}
+
+// Дефолтная иконка для постов VK (если у работы нет своей)
+// Оставьте пустым, если дефолтной иконки нет
+if (!defined('VK_DEFAULT_ICON')) {
+    define('VK_DEFAULT_ICON', '');
+}
+
 class VKPublisher {
     private $token;
     private $group_id;
     private $api_version = '5.131';
-    
+
     public function __construct() {
         $this->token = VK_ACCESS_TOKEN;
         $this->group_id = (int)VK_GROUP_ID;
     }
-    
-    /**
-     * Проверка, настроен ли VK
-     */
+
     public function isConfigured() {
         return !empty($this->token) && $this->group_id > 0;
     }
-    
+
     /**
      * Опубликовать работу на стене группы
      * @param array $work Данные работы из БД
@@ -60,9 +69,9 @@ class VKPublisher {
         if (!$this->isConfigured()) {
             return ['success' => false, 'error' => 'VK не настроен (пустой токен или ID группы)'];
         }
-        
+
         global $pdo;
-        
+
         // Проверяем, не опубликована ли уже
         try {
             $stmt = $pdo->prepare("SELECT vk_post_id FROM vk_publications WHERE work_id = ?");
@@ -73,43 +82,13 @@ class VKPublisher {
         } catch (Throwable $e) {
             error_log('VK check publication error: ' . $e->getMessage());
         }
-        
+
         // Формируем текст поста
-        $fio = fio_parse($work['FIO_game'] ?? '');
-        $participants = $fio['participants'] ?: 'Неизвестный автор';
-        $school = $fio['school'] ?? '';
-        $teacher = $fio['teacher'] ?? '';
-        
-        $nomination_labels = [
-            'site' => '🌐 Сайт',
-            'drawing' => '🎨 Рисунок сайта',
-            'constructor' => '🛠️ Сайт на конструкторе'
-        ];
-        $nom_label = $nomination_labels[$work['nomination'] ?? 'site'] ?? 'Работа';
-        
-        $text = "🏆 {$nom_label} конкурса «Планета Web»\n\n";
-        $text .= "📌 {$work['name_game']}\n\n";
-        $text .= "👤 {$participants}\n";
-        if (!empty($school)) $text .= "🏫 {$school}\n";
-        if (!empty($teacher)) $text .= "👨‍🏫 Руководитель: {$teacher}\n";
-        
-        if (!empty($work['goal_game'])) {
-            $desc = mb_substr(strip_tags($work['goal_game']), 0, 250);
-            $text .= "\n📝 {$desc}" . (mb_strlen(strip_tags($work['goal_game'])) > 250 ? '...' : '') . "\n";
-        }
-        
-        $text .= "\n🔗 Смотреть работу: {$work['url_game']}\n";
-        $text .= "\n#ПланетаWeb #Конкурс #WebDesign #СказкиНародовМира";
-        
-        // Прикрепляем картинку (если есть url_ico)
-        $attachment = '';
-        if (!empty($work['url_ico']) && strpos($work['url_ico'], 'http') === 0) {
-            $photo = $this->uploadPhoto($work['url_ico']);
-            if ($photo) {
-                $attachment = "photo{$photo['owner_id']}_{$photo['id']}";
-            }
-        }
-        
+        $text = $this->buildPostText($work, 'published');
+
+        // Прикрепляем картинку (3 уровня fallback)
+        $attachment = $this->attachIcon($work);
+
         // Публикуем пост
         $url = 'https://api.vk.com/method/wall.post';
         $params = [
@@ -120,70 +99,276 @@ class VKPublisher {
             'access_token' => $this->token,
             'v' => $this->api_version,
         ];
-        
+
         $response = $this->apiCall($url, $params);
-        
+
         if ($response && isset($response['post_id'])) {
             $this->savePublication($work['id'], $response['post_id']);
             error_log("VK published work #{$work['id']} → post #{$response['post_id']}");
             return ['success' => true, 'post_id' => $response['post_id']];
         }
-        
+
         $error_msg = $response['error']['error_msg'] ?? 'Неизвестная ошибка VK API';
         error_log("VK publish failed work #{$work['id']}: {$error_msg}");
         return ['success' => false, 'error' => $error_msg];
     }
-    
+
     /**
-     * Удалить пост VK, связанный с работой
-     * @param int $work_id ID работы
-     * @return array ['success' => bool, 'error' => string]
+     * Прикрепить иконку к посту (3 уровня fallback)
+     * @return string attachment строка или пустая строка
+     */
+    private function attachIcon($work) {
+        $icon_url = null;
+        $source = 'none';
+
+        // Попытка 1: иконка из БД (url_ico)
+        if (!empty($work['url_ico']) && strpos($work['url_ico'], 'http') === 0) {
+            $icon_url = $work['url_ico'];
+            $source = 'url_ico';
+        }
+
+        // Попытка 2: найти картинку в папке работы на GitHub
+        if (!$icon_url && !empty($work['directory_name'])) {
+            $fallback = $this->findIconInDirectory($work['directory_name']);
+            if ($fallback) {
+                $icon_url = $fallback;
+                $source = 'directory';
+            }
+        }
+
+        // Попытка 3: дефолтная иконка конкурса
+        if (!$icon_url && VK_DEFAULT_ICON) {
+            $icon_url = VK_DEFAULT_ICON;
+            $source = 'default';
+        }
+
+        if (!$icon_url) {
+            error_log("VK NO ICON for work #{$work['id']} — post will be text-only");
+            return '';
+        }
+
+        $photo = $this->uploadPhoto($icon_url);
+        if ($photo) {
+            error_log("VK icon attached [{$source}] for work #{$work['id']}: {$icon_url}");
+            return "photo{$photo['owner_id']}_{$photo['id']}";
+        }
+
+        error_log("VK icon FAILED [{$source}] for work #{$work['id']}: {$icon_url}");
+        return '';
+    }
+
+    /**
+     * Найти первую картинку в папке работы на GitHub
+     * Использует GitHub Contents API
+     */
+    private function findIconInDirectory($directory_name) {
+        try {
+            $parts = explode('/', GITHUB_REPO);
+            $username = $parts[0];
+            $repo_name = $parts[1];
+            $api_url = "https://api.github.com/repos/{$username}/{$repo_name}/contents/{$directory_name}";
+
+            $ch = curl_init($api_url);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 15,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_USERAGENT => 'PWeb-VKBot/1.0',
+                CURLOPT_HTTPHEADER => [
+                    'Accept: application/vnd.github.v3+json',
+                    'Authorization: token ' . GITHUB_TOKEN,
+                ],
+            ]);
+            $response = curl_exec($ch);
+            $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+
+            if ($http_code !== 200) {
+                error_log("GitHub API error for {$directory_name}: HTTP {$http_code}");
+                return null;
+            }
+
+            $files = json_decode($response, true);
+            if (!is_array($files)) return null;
+
+            $img_exts = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+            $preferred = null;  // файлы с именем ico.*
+            $fallback = null;   // первая картинка
+
+            foreach ($files as $f) {
+                if (($f['type'] ?? '') !== 'file') continue;
+                $name = $f['name'] ?? '';
+                $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+                if (!in_array($ext, $img_exts)) continue;
+
+                $base = strtolower(pathinfo($name, PATHINFO_FILENAME));
+                if ($base === 'ico' && $preferred === null) {
+                    $preferred = $f['download_url'];
+                }
+                if ($fallback === null) {
+                    $fallback = $f['download_url'];
+                }
+            }
+
+            $chosen = $preferred ?? $fallback;
+            if ($chosen) {
+                error_log("findIconInDirectory found: {$chosen}");
+            }
+            return $chosen;
+        } catch (Throwable $e) {
+            error_log('findIconInDirectory error: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Пометить пост как удалённый (редактирование существующего поста)
+     * Добавляет в конец текста пометку «❌ Удалено» с датой
+     */
+    public function markPostAsDeleted($work_id) {
+        if (!$this->isConfigured()) {
+            return ['success' => false, 'error' => 'VK не настроен'];
+        }
+
+        global $pdo;
+        try {
+            $stmt = $pdo->prepare("SELECT vk_post_id FROM vk_publications WHERE work_id = ?");
+            $stmt->execute([$work_id]);
+            $pub = $stmt->fetch();
+
+            if (!$pub) {
+                return ['success' => true, 'error' => 'Пост в VK не найден (работа не публиковалась)'];
+            }
+
+            // 1. Получаем текущий текст поста
+            $url = 'https://api.vk.com/method/wall.getById';
+            $params = [
+                'posts' => "-{$this->group_id}_{$pub['vk_post_id']}",
+                'extended' => 0,
+                'access_token' => $this->token,
+                'v' => $this->api_version,
+            ];
+
+            $response = $this->apiCall($url, $params);
+
+            if (!$response || empty($response[0]['text'])) {
+                return ['success' => false, 'error' => 'Не удалось получить текст поста (wall.getById)'];
+            }
+
+            $original_text = $response[0]['text'];
+
+            // 2. Проверяем, не помечен ли уже как удалённый
+            if (mb_strpos($original_text, '❌ Удалено') !== false) {
+                return ['success' => true, 'error' => 'Пост уже помечен как удалённый'];
+            }
+
+            // 3. Добавляем пометку об удалении
+            $deletion_mark = "\n\n━━━━━━━━━━━━━━━━━━━━\n❌ Удалено " . date('d.m.Y H:i');
+            $new_text = $original_text . $deletion_mark;
+
+            // 4. Редактируем пост
+            $url = 'https://api.vk.com/method/wall.edit';
+            $params = [
+                'owner_id' => - $this->group_id,
+                'post_id' => $pub['vk_post_id'],
+                'message' => $new_text,
+                'access_token' => $this->token,
+                'v' => $this->api_version,
+            ];
+
+            $response = $this->apiCall($url, $params);
+
+            if ($response) {
+                $pdo->prepare("UPDATE vk_publications SET deleted_at = NOW() WHERE work_id = ?")
+                    ->execute([$work_id]);
+                error_log("VK post #{$pub['vk_post_id']} marked as deleted for work #{$work_id}");
+                return ['success' => true];
+            }
+
+            return ['success' => false, 'error' => 'wall.edit не удался (проверьте права токена)'];
+        } catch (Throwable $e) {
+            error_log('VK mark deleted error: ' . $e->getMessage());
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Обработать удаление работы: пометить пост как удалённый
      */
     public function deletePostByWorkId($work_id) {
         if (!$this->isConfigured()) {
             return ['success' => false, 'error' => 'VK не настроен'];
         }
-        
+
         global $pdo;
         try {
-            $stmt = $pdo->prepare("SELECT vk_post_id, vk_owner_id FROM vk_publications WHERE work_id = ?");
+            $stmt = $pdo->prepare("SELECT vk_post_id FROM vk_publications WHERE work_id = ?");
             $stmt->execute([$work_id]);
             $pub = $stmt->fetch();
-            
+
             if (!$pub) {
-                return ['success' => true, 'error' => 'Пост не найден (возможно, уже удалён)'];
+                return ['success' => true, 'error' => 'Пост в VK не найден'];
             }
-            
-            $url = 'https://api.vk.com/method/wall.delete';
-            $params = [
-                'owner_id' => $pub['vk_owner_id'],
-                'post_id' => $pub['vk_post_id'],
-                'access_token' => $this->token,
-                'v' => $this->api_version,
-            ];
-            
-            $response = $this->apiCall($url, $params);
-            
-            // Убираем запись из БД независимо от ответа (пост мог быть удалён вручную)
-            $pdo->prepare("DELETE FROM vk_publications WHERE work_id = ?")->execute([$work_id]);
-            
-            if ($response) {
-                error_log("VK deleted post for work #{$work_id}");
+
+            // Редактируем пост, добавляя пометку «Удалено»
+            $result = $this->markPostAsDeleted($work_id);
+
+            if ($result['success']) {
                 return ['success' => true];
             }
-            
-            return ['success' => true, 'error' => 'Пост удалён из БД (VK API не ответил)'];
+
+            return $result;
         } catch (Throwable $e) {
             error_log('VK delete error: ' . $e->getMessage());
             return ['success' => false, 'error' => $e->getMessage()];
         }
     }
-    
+
     /**
-     * Загрузить картинку на сервер VK (для прикрепления к посту)
+     * Сформировать текст поста
+     */
+    private function buildPostText($work, $status = 'published') {
+        $fio = fio_parse($work['FIO_game'] ?? '');
+        $participants = $fio['participants'] ?: 'Неизвестный автор';
+        $school = $fio['school'] ?? '';
+        $teacher = $fio['teacher'] ?? '';
+
+        $nomination_labels = [
+            'site' => '🌐 Сайт',
+            'drawing' => '🎨 Рисунок сайта',
+            'constructor' => '🛠️ Сайт на конструкторе'
+        ];
+        $nom_label = $nomination_labels[$work['nomination'] ?? 'site'] ?? 'Работа';
+
+        // Статус
+        $status_line = ($status === 'deleted')
+            ? '❌ УДАЛЕНО'
+            : '✅ ОПУБЛИКОВАНО';
+
+        $text = "🏆 {$nom_label} конкурса «Планета Web»\n";
+        $text .= "{$status_line}\n\n";
+        $text .= "📌 {$work['name_game']}\n\n";
+        $text .= "👤 {$participants}\n";
+        if (!empty($school)) $text .= "🏫 {$school}\n";
+        if (!empty($teacher)) $text .= "👨‍🏫 Руководитель: {$teacher}\n";
+
+        if (!empty($work['goal_game'])) {
+            $desc = mb_substr(strip_tags($work['goal_game']), 0, 250);
+            $text .= "\n📝 {$desc}" . (mb_strlen(strip_tags($work['goal_game'])) > 250 ? '...' : '') . "\n";
+        }
+
+        $text .= "\n🔗 Смотреть работу: {$work['url_game']}\n";
+        $text .= "📋 Все работы конкурса: " . CONTEST_HOME_URL . "\n";
+        $text .= "\n#ПланетаWeb #Конкурс #WebDesign";
+
+        return $text;
+    }
+
+    /**
+     * Загрузить картинку на сервер VK
      */
     private function uploadPhoto($image_url) {
-        // 1. Получаем адрес для загрузки
         $url = 'https://api.vk.com/method/photos.getWallUploadServer';
         $params = [
             'group_id' => $this->group_id,
@@ -195,8 +380,7 @@ class VKPublisher {
             error_log('VK getWallUploadServer failed');
             return null;
         }
-        
-        // 2. Скачиваем картинку
+
         $ch = curl_init($image_url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
@@ -209,13 +393,12 @@ class VKPublisher {
         $image_content = curl_exec($ch);
         $content_type = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
         curl_close($ch);
-        
+
         if ($image_content === false || strlen($image_content) < 100) {
             error_log('VK download image failed: ' . $image_url);
             return null;
         }
-        
-        // Определяем MIME
+
         $mime = 'image/jpeg';
         if (stripos($content_type, 'png') !== false) $mime = 'image/png';
         elseif (stripos($content_type, 'gif') !== false) $mime = 'image/gif';
@@ -224,11 +407,10 @@ class VKPublisher {
         if ($mime === 'image/png') $ext = 'png';
         elseif ($mime === 'image/gif') $ext = 'gif';
         elseif ($mime === 'image/webp') $ext = 'webp';
-        
-        // 3. Загружаем на сервер VK
+
         $tmp_file = tempnam(sys_get_temp_dir(), 'vk_img_') . '.' . $ext;
         file_put_contents($tmp_file, $image_content);
-        
+
         $ch = curl_init($server_data['upload_url']);
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
@@ -240,13 +422,12 @@ class VKPublisher {
         $upload_response = json_decode(curl_exec($ch), true);
         curl_close($ch);
         @unlink($tmp_file);
-        
+
         if (!$upload_response || !isset($upload_response['photo'])) {
             error_log('VK upload photo failed: ' . json_encode($upload_response));
             return null;
         }
-        
-        // 4. Сохраняем фото
+
         $url = 'https://api.vk.com/method/photos.saveWallPhoto';
         $params = [
             'group_id' => $this->group_id,
@@ -257,13 +438,13 @@ class VKPublisher {
             'v' => $this->api_version,
         ];
         $save_response = $this->apiCall($url, $params);
-        
+
         if ($save_response && isset($save_response[0])) {
             return $save_response[0];
         }
         return null;
     }
-    
+
     /**
      * Сохранить связь работа↔пост в БД
      */
@@ -279,7 +460,7 @@ class VKPublisher {
             error_log('VK save publication error: ' . $e->getMessage());
         }
     }
-    
+
     /**
      * Универсальный вызов VK API
      */
@@ -299,23 +480,23 @@ class VKPublisher {
         $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curl_error = curl_error($ch);
         curl_close($ch);
-        
+
         if ($response === false) {
             error_log("VK API cURL error: {$curl_error} (HTTP {$http_code})");
             return null;
         }
-        
+
         $decoded = json_decode($response, true);
         if (json_last_error() !== JSON_ERROR_NONE) {
             error_log('VK API invalid JSON: ' . substr($response, 0, 200));
             return null;
         }
-        
+
         if (isset($decoded['error'])) {
             error_log("VK API error #{$decoded['error']['error_code']}: {$decoded['error']['error_msg']}");
             return null;
         }
-        
+
         return $decoded['response'] ?? null;
     }
 }

@@ -46,6 +46,8 @@ define('MAX_UPLOADS_PER_IP_PER_HOUR', (int)($env['MAX_UPLOADS_PER_IP_PER_HOUR'] 
 define('ADMIN_EMAIL', $env['ADMIN_EMAIL'] ?? '');
 define('VK_GROUP_ID', $env['VK_GROUP_ID'] ?? '');
 define('VK_ACCESS_TOKEN', $env['VK_ACCESS_TOKEN'] ?? '');
+define('VK_USER_TOKEN', $env['VK_USER_TOKEN'] ?? '');
+define('VK_DEFAULT_ICON', $env['VK_DEFAULT_ICON'] ?? '');
 
 function getContestYear() {
     $month = (int)date('n');
