@@ -44,6 +44,8 @@ define('APP_DEBUG', filter_var($env['APP_DEBUG'] ?? 'false', FILTER_VALIDATE_BOO
 define('MAX_UPLOADS_PER_HOUR', (int)($env['MAX_UPLOADS_PER_HOUR'] ?? 10));
 define('MAX_UPLOADS_PER_IP_PER_HOUR', (int)($env['MAX_UPLOADS_PER_IP_PER_HOUR'] ?? 50));
 define('ADMIN_EMAIL', $env['ADMIN_EMAIL'] ?? '');
+define('VK_GROUP_ID', $env['VK_GROUP_ID'] ?? '');
+define('VK_ACCESS_TOKEN', $env['VK_ACCESS_TOKEN'] ?? '');
 
 function getContestYear() {
     $month = (int)date('n');

@@ -65,6 +65,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
                     $stmt->execute(['admin_delete', "Админ #{$user_id} удалил работу #{$work_id}", $_SERVER['REMOTE_ADDR']]);
                     $success = "Работа #{$work_id} удалена";
+
+                    // ===== АВТОУДАЛЕНИЕ ПОСТА В VK =====
+                    require_once 'vk_publisher.php';
+                    try {
+                        $publisher = new VKPublisher();
+                        if ($publisher->isConfigured()) {
+                            $vk_result = $publisher->deletePostByWorkId($work_id);
+                            if ($vk_result['success']) {
+                                $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)")
+                                    ->execute(['vk_delete_auto', "Пост VK для работы #{$work_id} удалён", $_SERVER['REMOTE_ADDR']]);
+                                $success .= " + пост в VK удалён";
+                            }
+                        }
+                    } catch (Throwable $e) {
+                        error_log('VK delete error: ' . $e->getMessage());
+                    }
                     break;
 
                 case 'restore':
@@ -89,19 +105,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $success = "Работа #{$work_id} «{$work['name_game']}» опубликована из карантина";
                     }
                     break;
-
+                
                 case 'publish_from_pending':
                     $stmt = $pdo->prepare("SELECT * FROM pw_project WHERE id = ? AND status = 'pending'");
                     $stmt->execute([$work_id]);
                     $work = $stmt->fetch();
                     if (!$work) {
-                        $error = "Работа #{$work_id} не найдена или не в статусе pending";
+                    $error = "Работа #{$work_id} не найдена или не в статусе pending";
                     } else {
-                        $stmt = $pdo->prepare("UPDATE pw_project SET status = 'approved' WHERE id = ?");
-                        $stmt->execute([$work_id]);
-                        $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
-                        $stmt->execute(['admin_publish_pending', "Админ #{$user_id} опубликовал работу #{$work_id} из pending: {$work['name_game']}", $_SERVER['REMOTE_ADDR']]);
-                        $success = "Работа #{$work_id} «{$work['name_game']}» опубликована";
+                    $stmt = $pdo->prepare("UPDATE pw_project SET status = 'approved' WHERE id = ?");
+                    $stmt->execute([$work_id]);
+                    $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
+                    $stmt->execute(['admin_publish_pending', "Админ #{$user_id} опубликовал работу #{$work_id} из pending: {$work['name_game']}", $_SERVER['REMOTE_ADDR']]);
+                    $success = "Работа #{$work_id} «{$work['name_game']}» опубликована";
+
+                    // ===== АВТОПУБЛИКАЦИЯ В VK =====
+                    require_once 'vk_publisher.php';
+                    try {
+                        $publisher = new VKPublisher();
+                        if ($publisher->isConfigured()) {
+                            $vk_result = $publisher->publishWork($work);
+                            if ($vk_result['success']) {
+                                $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)")
+                                    ->execute(['vk_publish_auto', "Пост VK #{$vk_result['post_id']} для работы #{$work_id}", $_SERVER['REMOTE_ADDR']]);
+                                $success .= " + пост в VK создан";
+                            } else {
+                                $success .= " (VK: {$vk_result['error']})";
+                            }
+                        } else {
+                            $success .= " (VK не настроен)";
+                        }
+                    } catch (Throwable $e) {
+                        error_log('VK publish error: ' . $e->getMessage());
+                        $success .= " (VK error: {$e->getMessage()})";
+                    }
                     }
                     break;
 

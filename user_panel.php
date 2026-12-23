@@ -179,6 +179,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         } else {
             $stmt = $pdo->prepare("UPDATE pw_project SET status = 'deleted' WHERE id = ?");
             $stmt->execute([$work_id]);
+
+            // ===== АВТОУДАЛЕНИЕ ПОСТА В VK =====
+            require_once 'vk_publisher.php';
+            try {
+                $publisher = new VKPublisher();
+                if ($publisher->isConfigured()) {
+                    $vk_result = $publisher->deletePostByWorkId($work_id);
+                    if ($vk_result['success']) {
+                        $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)")
+                            ->execute(['vk_delete_auto', "Пост VK для работы #{$work_id} удалён", $_SERVER['REMOTE_ADDR']]);
+                    }
+                }
+            } catch (Throwable $e) {
+                error_log('VK delete error: ' . $e->getMessage());
+            }
+
             $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
             $stmt->execute(['admin_delete', "Админ #{$user_id} удалил работу #{$work_id}", $_SERVER['REMOTE_ADDR']]);
             $success = "Работа удалена";
