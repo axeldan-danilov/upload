@@ -1108,8 +1108,8 @@ function showError(message) {
 <?php 
 require_once 'chatbot_widget.php'; 
 // Убедитесь, что $user_id определён
-if (!isset($user_id)) $user_id = getUserId();
-require_once 'messenger_widget.php';
-?>
+/* if (!isset($user_id)) $user_id = getUserId();
+require_once 'messenger_widget.php';*/
+?> 
 </body>
 </html>

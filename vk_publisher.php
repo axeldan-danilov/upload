@@ -3,11 +3,12 @@
  * Публикация и редактирование постов в группе ВКонтакте
  * 
  * Формат поста:
- *   - Иконка (прикреплённое фото) — 3 уровня fallback
- *   - Название, описание, разработчики
- *   - Ссылка на работу
- *   - Ссылка на все работы конкурса
- *   - Статус: ✅ Опубликовано / ❌ Удалено
+ *   - Номинация и тема конкурса
+ *   - Название работы (выделено 🔹)
+ *   - Автор, школа, руководитель
+ *   - Описание
+ *   - Ссылка на работу (одна ссылка для корректного превью VK)
+ *   - Хештеги
  * 
  * При удалении работы пост РЕДАКТИРУЕТСЯ (wall.edit):
  *   добавляется пометка «❌ Удалено» и дата.
@@ -35,13 +36,7 @@ if (!defined('VK_GROUP_ID') || !defined('VK_ACCESS_TOKEN')) {
 
 require_once __DIR__ . '/fio_helper.php';
 
-// URL главной страницы конкурса (для ссылки «Все работы»)
-if (!defined('CONTEST_HOME_URL')) {
-    define('CONTEST_HOME_URL', 'https://pweb.рф');
-}
-
 // Дефолтная иконка для постов VK (если у работы нет своей)
-// Оставьте пустым, если дефолтной иконки нет
 if (!defined('VK_DEFAULT_ICON')) {
     define('VK_DEFAULT_ICON', '');
 }
@@ -326,7 +321,23 @@ class VKPublisher {
     }
 
     /**
-     * Сформировать текст поста
+     * Сформировать текст поста (НОВЫЙ ФОРМАТ)
+     * 
+     * Пример:
+     * Номинация: Сайт на конструкторе
+     * Тема: Сказки народов мира: оживи историю
+     * 
+     * 🔹🔹🔹 День Спасибо 🔹🔹🔹
+     * 
+     * 👤 Новоселов Даниил Антонович
+     * 🏫 МАОУ ДО «Технополис»
+     * 👨‍🏫 Руководитель: Гартунг Валерия Владимировна
+     * 
+     * 📝 Интерактивная страница...
+     * 
+     * 🔗 https://novoselovdaniil.tilda.ws/novdaniel
+     * 
+     * #ПланетаWeb #Конкурс #ВебДизайн
      */
     private function buildPostText($work, $status = 'published') {
         $fio = fio_parse($work['FIO_game'] ?? '');
@@ -334,21 +345,21 @@ class VKPublisher {
         $school = $fio['school'] ?? '';
         $teacher = $fio['teacher'] ?? '';
 
+        // Маппинг номинаций (без эмодзи)
         $nomination_labels = [
-            'site' => '🌐 Сайт',
-            'drawing' => '🎨 Рисунок сайта',
-            'constructor' => '🛠️ Сайт на конструкторе'
+            'site' => 'Сайт',
+            'drawing' => 'Рисунок сайта',
+            'constructor' => 'Сайт на конструкторе'
         ];
         $nom_label = $nomination_labels[$work['nomination'] ?? 'site'] ?? 'Работа';
 
-        // Статус
-        $status_line = ($status === 'deleted')
-            ? '❌ УДАЛЕНО'
-            : '✅ ОПУБЛИКОВАНО';
+        // Тема конкурса из константы
+        $theme = defined('CONTEST_THEME') ? CONTEST_THEME : 'Тема конкурса';
 
-        $text = "🏆 {$nom_label} конкурса «Планета Web»\n";
-        $text .= "{$status_line}\n\n";
-        $text .= "📌 {$work['name_game']}\n\n";
+        // Формируем текст поста
+        $text = "Номинация: {$nom_label}\n";
+        $text .= "Тема: {$theme}\n\n";
+        $text .= "🔹🔹🔹 {$work['name_game']} 🔹🔹🔹\n\n";
         $text .= "👤 {$participants}\n";
         if (!empty($school)) $text .= "🏫 {$school}\n";
         if (!empty($teacher)) $text .= "👨‍🏫 Руководитель: {$teacher}\n";
@@ -358,9 +369,11 @@ class VKPublisher {
             $text .= "\n📝 {$desc}" . (mb_strlen(strip_tags($work['goal_game'])) > 250 ? '...' : '') . "\n";
         }
 
-        $text .= "\n🔗 Смотреть работу: {$work['url_game']}\n";
-        $text .= "📋 Все работы конкурса: " . CONTEST_HOME_URL . "\n";
-        $text .= "\n#ПланетаWeb #Конкурс #WebDesign";
+        // ОДНА ссылка на работу (для корректного превью VK)
+        $text .= "\n🔗 {$work['url_game']}\n";
+        
+        // Хештеги
+        $text .= "\n#ПланетаWeb #Конкурс #ВебДизайн";
 
         return $text;
     }

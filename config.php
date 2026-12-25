@@ -49,6 +49,10 @@ define('VK_ACCESS_TOKEN', $env['VK_ACCESS_TOKEN'] ?? '');
 define('VK_USER_TOKEN', $env['VK_USER_TOKEN'] ?? '');
 define('VK_DEFAULT_ICON', $env['VK_DEFAULT_ICON'] ?? '');
 
+// ===== ДОМЕН И ТЕМА КОНКУРСА =====
+define('SITE_URL', 'https://пвеб.рф');
+define('CONTEST_THEME', 'Сказки народов мира: оживи историю');
+
 function getContestYear() {
     $month = (int)date('n');
     $year = (int)date('Y');

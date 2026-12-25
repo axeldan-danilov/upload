@@ -31,7 +31,7 @@ $csrf_token = CSRF::generateToken();
 $error = '';
 $success = '';
 
-$current_year = (int)date('Y');
+$current_year = (int)CONTEST_YEAR;
 
 // ===== Обработка обновления работы =====
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'update') {
@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         
         if (!$work) {
             $error = 'Работа не найдена или нет доступа';
-        } elseif ((int)$work['date'] !== $current_year) {
+        } elseif ((int)$work['date'] < $current_year) {
             $error = 'Обновление работ прошлых лет запрещено. Год работы: ' . $work['date'];
         } else {
             try {
@@ -166,21 +166,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 }
 
 // ===== Обработка удаления работы =====
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete' && $is_admin) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete') {
     if (!CSRF::validateToken($_POST['csrf_token'] ?? '')) {
         $error = 'CSRF token недействителен';
     } else {
         $work_id = (int)$_POST['work_id'];
-        $stmt_check = $pdo->prepare("SELECT date, name_game FROM pw_project WHERE id = ?");
-        $stmt_check->execute([$work_id]);
+
+        // Админ может удалять любую работу, участник — только свою
+        if ($is_admin) {
+            $stmt_check = $pdo->prepare("SELECT date, name_game, user_id FROM pw_project WHERE id = ?");
+            $stmt_check->execute([$work_id]);
+        } else {
+            $stmt_check = $pdo->prepare("SELECT date, name_game, user_id FROM pw_project WHERE id = ? AND user_id = ?");
+            $stmt_check->execute([$work_id, $user_id]);
+        }
         $work_to_delete = $stmt_check->fetch();
-        if ($work_to_delete && (int)$work_to_delete['date'] !== $current_year) {
+
+        if (!$work_to_delete) {
+            $error = 'Работа не найдена или нет прав на удаление';
+        } elseif ((int)$work_to_delete['date'] < $current_year) {
             $error = 'Удаление работ прошлых лет запрещено. Год работы: ' . $work_to_delete['date'];
         } else {
             $stmt = $pdo->prepare("UPDATE pw_project SET status = 'deleted' WHERE id = ?");
             $stmt->execute([$work_id]);
 
-            // ===== АВТОУДАЛЕНИЕ ПОСТА В VK =====
+            // ===== ПОМЕТКА ПОСТА В VK =====
             require_once 'vk_publisher.php';
             try {
                 $publisher = new VKPublisher();
@@ -188,7 +198,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     $vk_result = $publisher->deletePostByWorkId($work_id);
                     if ($vk_result['success']) {
                         $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)")
-                            ->execute(['vk_delete_auto', "Пост VK для работы #{$work_id} удалён", $_SERVER['REMOTE_ADDR']]);
+                            ->execute(['vk_delete_auto', "Пост VK для работы #{$work_id} помечен удалённым", $_SERVER['REMOTE_ADDR']]);
                     }
                 }
             } catch (Throwable $e) {
@@ -196,7 +206,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             }
 
             $stmt = $pdo->prepare("INSERT INTO audit_log (action, details, ip_address) VALUES (?, ?, ?)");
-            $stmt->execute(['admin_delete', "Админ #{$user_id} удалил работу #{$work_id}", $_SERVER['REMOTE_ADDR']]);
+            $stmt->execute(['user_delete', "Удалена работа #{$work_id} пользователем #{$user_id}", $_SERVER['REMOTE_ADDR']]);
             $success = "Работа удалена";
         }
     }
@@ -412,7 +422,7 @@ header .subtitle { font-size: 1.1em; opacity: 0.85; margin-bottom: 12px; line-he
                     $preview_img = '';
                     if ($nom === 'drawing' && !empty($work['url_ico'])) $preview_img = htmlspecialchars($work['url_ico']);
                     $work_year = (int)($work['date'] ?? 0);
-                    $is_archive = ($work_year !== $current_year);
+                    $is_archive = ($work_year < $current_year);
                     $fio = fio_parse($work['FIO_game']);
                 ?>
                 <div class="work-card <?= $is_archive ? 'archive' : '' ?> <?= $work['status'] === 'pending' ? 'pending-card' : '' ?>">
@@ -472,7 +482,8 @@ header .subtitle { font-size: 1.1em; opacity: 0.85; margin-bottom: 12px; line-he
                         <span style="color:#6c757d;font-size:0.85em;" title="Работы прошлых лет нельзя обновлять">🔒 Только просмотр</span>
                         <?php endif; ?>
                         <?php 
-                        $can_delete = $is_admin && !$is_archive;
+                        // Удалять может админ (любую неархивную) или участник (свою неархивную)
+                        $can_delete = !$is_archive && (!$is_admin || $work['user_id'] == $user_id);
                         ?>
                         <?php if ($can_delete): ?>
                         <form method="post" style="display:inline;" onsubmit="return confirm('Удалить работу?');">
@@ -481,7 +492,7 @@ header .subtitle { font-size: 1.1em; opacity: 0.85; margin-bottom: 12px; line-he
                             <input type="hidden" name="work_id" value="<?= $work['id'] ?>">
                             <button type="submit" class="btn-small btn-delete">🗑 Удалить</button>
                         </form>
-                        <?php elseif ($is_admin && $is_archive): ?>
+                        <?php elseif ($is_archive): ?>
                         <span style="color:#6c757d;font-size:0.85em;" title="Работы прошлых лет нельзя удалять">🔒 Архив</span>
                         <?php endif; ?>
                     </div>
@@ -607,7 +618,7 @@ function toggleUpdateForm(id) {
 }
 </script>
 
-<?php require_once 'messenger_widget.php'; ?>
+<!-- <?php require_once 'messenger_widget.php'; ?> -->
 
 </body>
 </html>

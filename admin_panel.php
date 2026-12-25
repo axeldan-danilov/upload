@@ -267,7 +267,7 @@ $nomination_colors = [
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Админ-панель — Конкурс pweb.рф</title>
+<title>Админ-панель — Конкурс пвеб.рф</title>
 <link rel="stylesheet" href="style.css">
 <style>
 .admin-header { background: linear-gradient(135deg, #dc3545 0%, #c82333 100%); color: white; padding: 40px; text-align: center; }
